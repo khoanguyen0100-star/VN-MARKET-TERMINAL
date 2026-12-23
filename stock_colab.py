@@ -125,7 +125,7 @@ GEMINI_API_KEY = ""
 
 # Hoặc dùng OpenAI (để trống nếu đã dùng Gemini ở trên)
 OPENAI_API_KEY = ""
-LLM_MODEL = ""      # để trống = gemini-2.0-flash / gpt-4o-mini
+LLM_MODEL = ""      # để trống = gemini-3.5-flash-lite / gpt-4o-mini
 
 PORT = 8000         # đổi cổng nếu cần
 
@@ -281,7 +281,16 @@ def post_json(url: str, payload: dict, headers: dict | None = None, timeout: int
             time.sleep(NET_GAP)
             if r.status_code == 200:
                 return r.json()
-            last = HttpError(f"HTTP {r.status_code} tại {url.split('?')[0]}")
+            detail = ""
+            try:
+                body = r.json()
+                if isinstance(body, dict):
+                    err = body.get("error")
+                    detail = str(err.get("message") if isinstance(err, dict) else (err or ""))
+            except ValueError:
+                detail = r.text
+            detail = " ".join((detail or "").split())[:160]
+            last = HttpError(f"HTTP {r.status_code} tại {url.split('?')[0]}" + (f" — {detail}" if detail else ""))
             if r.status_code in (400, 401, 403, 404):
                 break
         except requests.RequestException as exc:
@@ -2807,7 +2816,7 @@ hoặc điểm yếu), nên chi phí thấp. Không có key thì module im lặn
 bằng luật như cũ.
 
 Biến môi trường:
-  GEMINI_API_KEY   — dùng Google Gemini (mặc định model gemini-2.0-flash)
+  GEMINI_API_KEY   — dùng Google Gemini (mặc định model gemini-3.5-flash-lite)
   OPENAI_API_KEY   — dùng OpenAI hoặc endpoint tương thích (kèm LLM_BASE_URL)
   LLM_API_KEY      — key chung, dùng với LLM_PROVIDER=gemini|openai
   LLM_MODEL        — ghi đè model
@@ -2817,7 +2826,8 @@ Biến môi trường:
 
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-DEFAULT_GEMINI = "gemini-2.0-flash"
+# gemini-2.0-flash đã ngừng. Flash-Lite rẻ, nhanh, đủ cho tóm tắt / trích xuất.
+DEFAULT_GEMINI = "gemini-3.5-flash-lite"
 DEFAULT_OPENAI = "gpt-4o-mini"
 LLM_TTL = 7 * 24 * 3600
 BATCH = 10
@@ -8014,10 +8024,14 @@ def _ai_brief_gemini(numbers: dict, key: str, model: str) -> str:
     }
     url = GEMINI_URL.format(model=model)
     headers = {"x-goog-api-key": key}
+    # Model 3.x dùng thinkingLevel (Flash-Lite: "minimal"); model cũ dùng thinkingBudget 0.
+    level = "minimal" if "flash-lite" in model else "low"
     try:
-        payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level}
         raw = post_json(url, payload, headers=headers, timeout=45)
-    except HttpError:
+    except HttpError as exc:
+        if "HTTP 400" not in str(exc):
+            raise
         payload["generationConfig"].pop("thinkingConfig", None)
         raw = post_json(url, payload, headers=headers, timeout=45)
     parts = ((raw.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
